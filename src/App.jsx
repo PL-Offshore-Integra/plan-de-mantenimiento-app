@@ -506,7 +506,7 @@ const api = {
   async getEjecucionesPorTarea(tareaId) {
     const { data, error } = await supabase
       .from("mant_ejecuciones")
-      .select("fecha, horas_equipo")
+      .select("fecha, horas_equipo, numero_remito, adjunto_remito_url")
       .eq("tarea_id", tareaId)
       .order("fecha", { ascending: false });
     if (error) throw error;
@@ -878,6 +878,19 @@ function calcularCumplimientos(ejecuciones, tarea) {
   return conCumplimiento.reverse();
 }
 
+// Enlace al remito/informe adjunto de un cumplimiento. Se muestra solo si lo tiene, como una
+// línea chica dentro de la celda, para no agregar una columna casi siempre vacía.
+function RemitoLink({ ejecucion }) {
+  if (!ejecucion.adjunto_remito_url) return null;
+  return (
+    <div style={{ marginTop: 2, fontFamily: "var(--sans)", fontWeight: 400 }}>
+      <ArchivoLink href={ejecucion.adjunto_remito_url} style={{ fontSize: 11, color: "var(--blue)" }}>
+        📎 Remito{ejecucion.numero_remito ? ` ${ejecucion.numero_remito}` : ""}
+      </ArchivoLink>
+    </div>
+  );
+}
+
 //  MODAL: HISTORIAL DE CUMPLIMIENTO DE UNA TAREA
 function HistorialTareaModal({ tarea, onClose }) {
   const [ejecuciones, setEjecuciones] = useState([]);
@@ -909,7 +922,10 @@ function HistorialTareaModal({ tarea, onClose }) {
                 <tbody>
                   {paraMostrar.map((e, i) => (
                     <tr key={i}>
-                      <td className="text-mono" style={{ fontSize: 11 }}>{fmtDate(e.fecha)}</td>
+                      <td className="text-mono" style={{ fontSize: 11 }}>
+                        {fmtDate(e.fecha)}
+                        <RemitoLink ejecucion={e} />
+                      </td>
                       <td className="text-mono" style={{ fontSize: 11, color: "var(--blue)" }}>{e.horas_equipo != null ? `${e.horas_equipo} hs` : "—"}</td>
                       <td>
                         {!e.cumplimiento ? <span style={{ color: "var(--muted2)", fontSize: 11 }}>—</span> : (
@@ -1518,7 +1534,10 @@ function PageKPIs({ buque }) {
                 {fueraTerm.map(e => (
                   <tr key={e.id}>
                     <td style={{ fontFamily: "var(--mono)", fontSize: 11 }}>{fmtDate(e.fecha)}</td>
-                    <td style={{ fontSize: 12, fontWeight: 500 }}>{e.mant_tareas?.descripcion}</td>
+                    <td style={{ fontSize: 12, fontWeight: 500 }}>
+                      {e.mant_tareas?.descripcion}
+                      <RemitoLink ejecucion={e} />
+                    </td>
                     <td style={{ fontSize: 11, color: "var(--muted)" }}>{e.mant_tareas?.mant_equipos?.nombre}</td>
                     <td><span className="badge b-red">{e.dias_fuera_termino || "—"} días</span></td>
                     <td style={{ fontSize: 11 }}>{e.realizado_por || "—"}</td>
@@ -2225,7 +2244,10 @@ function PageHistorial({ buque }) {
                 {filtradas.map(e => (
                   <tr key={e.id}>
                     <td style={{ fontFamily: "var(--mono)", fontSize: 11 }}>{fmtDate(e.fecha)}</td>
-                    <td style={{ fontSize: 12, fontWeight: 500 }}>{e.mant_tareas?.descripcion}</td>
+                    <td style={{ fontSize: 12, fontWeight: 500 }}>
+                      {e.mant_tareas?.descripcion}
+                      <RemitoLink ejecucion={e} />
+                    </td>
                     <td style={{ fontSize: 11, color: "var(--muted)" }}>{e.mant_tareas?.mant_equipos?.nombre}</td>
                     <td className="text-mono" style={{ fontSize: 11, color: "var(--blue)" }}>{e.horas_equipo ? `${e.horas_equipo} hs` : "—"}</td>
                     <td style={{ fontSize: 11 }}>{e.realizado_por || "—"}</td>
