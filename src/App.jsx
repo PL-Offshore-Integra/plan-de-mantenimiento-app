@@ -1073,7 +1073,7 @@ function TareaModal({ buqueId, equipos, esGerente, onClose, onSave }) {
 
 //  MODAL: EQUIPO 
 function EquipoModal({ buqueId, esGerente, onClose, onSave }) {
-  const [form, setForm] = useState({ buque_id: buqueId, codigo: "", nombre: "", sistema: "", sector: "MAQ", marca: "", modelo: "", nro_serie: "", activo: true });
+  const [form, setForm] = useState({ buque_id: buqueId, codigo: "", nombre: "", sistema: "", sector: "MAQUINAS", marca: "", modelo: "", nro_serie: "", activo: true });
   const [saving, setSaving] = useState(false);
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }));
 
@@ -1094,7 +1094,7 @@ function EquipoModal({ buqueId, esGerente, onClose, onSave }) {
           <div className="form-grid">
             <FG label="Sector">
               <select value={form.sector} onChange={e => set("sector", e.target.value)}>
-                <option value="MAQ">Máquinas</option><option value="CUB">Cubierta</option><option value="PUENTE">Puente</option>
+                <option value="MAQUINAS">Máquinas</option><option value="CUBIERTA">Cubierta</option><option value="PUENTE">Puente</option>
               </select>
             </FG>
             <FG label="Código"><input value={form.codigo} onChange={e => set("codigo", e.target.value)} placeholder="Ej: 10.01" /></FG>
@@ -1681,8 +1681,11 @@ function TablaTareas({ tareas, ESTADO_BADGE, ESTADO_LABEL, notify, reload, esGer
   );
 }
 
-function NodoArbol({ nodo, depth, expandido, alternar, forzarAbierto, ESTADO_BADGE, ESTADO_LABEL, notify, reload, esGerente, nombreUsuario, modoSeleccion, seleccionados, onToggleSeleccion, heredado }) {
-  const abierto = forzarAbierto || expandido.has(nodo.codigo);
+// Valor del filtro de sector para listar las tareas cuyo equipo no tiene sector (responsable).
+const SIN_RESPONSABLE = "__sin_responsable__";
+
+function NodoArbol({ nodo, depth, estaAbierto, alternar, ESTADO_BADGE, ESTADO_LABEL, notify, reload, esGerente, nombreUsuario, modoSeleccion, seleccionados, onToggleSeleccion, heredado }) {
+  const abierto = estaAbierto(nodo.codigo);
   const hijos = [...nodo.children.values()].sort((a, b) => compararCodigos(a.codigo, b.codigo));
   const seleccionado = heredado || seleccionados?.has(nodo.codigo);
   return (
@@ -1703,7 +1706,7 @@ function NodoArbol({ nodo, depth, expandido, alternar, forzarAbierto, ESTADO_BAD
       {abierto && (
         <div>
           {hijos.map(hijo => (
-            <NodoArbol key={hijo.codigo} nodo={hijo} depth={depth + 1} expandido={expandido} alternar={alternar} forzarAbierto={forzarAbierto} ESTADO_BADGE={ESTADO_BADGE} ESTADO_LABEL={ESTADO_LABEL} notify={notify} reload={reload} esGerente={esGerente} nombreUsuario={nombreUsuario} modoSeleccion={modoSeleccion} seleccionados={seleccionados} onToggleSeleccion={onToggleSeleccion} heredado={!!seleccionado} />
+            <NodoArbol key={hijo.codigo} nodo={hijo} depth={depth + 1} estaAbierto={estaAbierto} alternar={alternar} ESTADO_BADGE={ESTADO_BADGE} ESTADO_LABEL={ESTADO_LABEL} notify={notify} reload={reload} esGerente={esGerente} nombreUsuario={nombreUsuario} modoSeleccion={modoSeleccion} seleccionados={seleccionados} onToggleSeleccion={onToggleSeleccion} heredado={!!seleccionado} />
           ))}
           {nodo.tareas.length > 0 && (
             <div style={{ paddingLeft: 12 + (depth + 1) * 20 }}>
@@ -1775,8 +1778,8 @@ const ESTILO_TABLA = {
 // Responsable de cada sector a los fines del reporte: máquinas queda a cargo
 // del Jefe de Máquinas, y cubierta/puente a cargo del Capitán.
 function responsablePorSector(sector) {
-  if (sector === "MAQ") return "Jefe de Máquinas";
-  if (sector === "CUB" || sector === "PUENTE") return "Capitán";
+  if (sector === "MAQUINAS") return "Jefe de Máquinas";
+  if (sector === "CUBIERTA" || sector === "PUENTE") return "Capitán";
   return "—";
 }
 
@@ -2010,6 +2013,7 @@ function PagePlan({ buque, notify, esGerente, nombreUsuario }) {
   const [filtroSector, setFiltroSector] = useState("");
   const [busqueda, setBusqueda] = useState("");
   const [expandido, setExpandido] = useState(() => new Set());
+  const [cerrados, setCerrados] = useState(() => new Set());
   const [modoSeleccion, setModoSeleccion] = useState(false);
   const [seleccionados, setSeleccionados] = useState(() => new Set());
   const [modalReporte, setModalReporte] = useState(false);
@@ -2038,7 +2042,7 @@ function PagePlan({ buque, notify, esGerente, nombreUsuario }) {
 
   const sectores = [...new Set(equipos.map(e => e.sector).filter(Boolean))].sort();
   const filtradas = tareasConEstado.filter(t => {
-    if (filtroSector && t.mant_equipos?.sector !== filtroSector) return false;
+    if (filtroSector === SIN_RESPONSABLE ? t.mant_equipos?.sector : (filtroSector && t.mant_equipos?.sector !== filtroSector)) return false;
     if (busqueda && !t.descripcion?.toLowerCase().includes(busqueda.toLowerCase()) && !t.codigo?.toLowerCase().includes(busqueda.toLowerCase())) return false;
     return true;
   });
@@ -2046,11 +2050,15 @@ function PagePlan({ buque, notify, esGerente, nombreUsuario }) {
   const { raiz, otras } = useMemo(() => construirArbolTareas(filtradas), [filtradas]);
   const gruposRaiz = [...raiz.values()].sort((a, b) => compararCodigos(a.codigo, b.codigo));
   const gruposOtras = [...otras.entries()];
-  // Con búsqueda o filtro de sector activos, se fuerzan todas las ramas abiertas
-  // para no obligar a desplegar manualmente hasta encontrar el resultado.
-  const forzarAbierto = Boolean(busqueda || filtroSector);
+  // Con búsqueda o filtro de sector activos, las ramas arrancan todas abiertas para no obligar
+  // a desplegar a mano hasta encontrar el resultado, pero cada una se puede cerrar y volver a
+  // abrir: en ese modo `cerrados` guarda las que el usuario cerró; sin filtro, `expandido`
+  // guarda las que abrió.
+  const hayFiltro = Boolean(busqueda || filtroSector);
+  const estaAbierto = (codigo) => hayFiltro ? !cerrados.has(codigo) : expandido.has(codigo);
+  useEffect(() => { setCerrados(new Set()); }, [busqueda, filtroSector]);
 
-  const alternar = (codigo) => setExpandido(prev => {
+  const alternar = (codigo) => (hayFiltro ? setCerrados : setExpandido)(prev => {
     const next = new Set(prev);
     if (next.has(codigo)) next.delete(codigo); else next.add(codigo);
     return next;
@@ -2089,6 +2097,7 @@ function PagePlan({ buque, notify, esGerente, nombreUsuario }) {
         <select className="filter-select" value={filtroSector} onChange={e => setFiltroSector(e.target.value)}>
           <option value="">Todos los sectores</option>
           {sectores.map(s => <option key={s}>{s}</option>)}
+          <option value={SIN_RESPONSABLE}>Sin responsable</option>
         </select>
         {(busqueda || filtroSector) && <button className="btn btn-ghost btn-sm" onClick={() => { setBusqueda(""); setFiltroSector(""); }}>✕ Limpiar</button>}
         <span style={{ marginLeft: "auto", fontFamily: "var(--mono)", fontSize: 11, color: "var(--muted)" }}>{filtradas.length} tareas</span>
@@ -2099,11 +2108,11 @@ function PagePlan({ buque, notify, esGerente, nombreUsuario }) {
         filtradas.length === 0 ? <div className="empty-state"><div style={{ fontSize: 28, marginBottom: 8 }}></div>Sin tareas</div> :
         <div className="card arbol" style={{ padding: 0 }}>
           {gruposRaiz.map(nodo => (
-            <NodoArbol key={nodo.codigo} nodo={nodo} depth={0} expandido={expandido} alternar={alternar} forzarAbierto={forzarAbierto} ESTADO_BADGE={ESTADO_BADGE} ESTADO_LABEL={ESTADO_LABEL} notify={notify} reload={load} esGerente={esGerente} nombreUsuario={nombreUsuario} modoSeleccion={modoSeleccion} seleccionados={seleccionados} onToggleSeleccion={onToggleSeleccion} heredado={false} />
+            <NodoArbol key={nodo.codigo} nodo={nodo} depth={0} estaAbierto={estaAbierto} alternar={alternar} ESTADO_BADGE={ESTADO_BADGE} ESTADO_LABEL={ESTADO_LABEL} notify={notify} reload={load} esGerente={esGerente} nombreUsuario={nombreUsuario} modoSeleccion={modoSeleccion} seleccionados={seleccionados} onToggleSeleccion={onToggleSeleccion} heredado={false} />
           ))}
           {gruposOtras.map(([nombreEq, ts]) => {
             const codigoOtras = `otras:${nombreEq}`;
-            const abierto = forzarAbierto || expandido.has(codigoOtras);
+            const abierto = estaAbierto(codigoOtras);
             const seleccionadoOtras = seleccionados.has(codigoOtras);
             return (
               <div className="arbol-nodo" key={codigoOtras}>
