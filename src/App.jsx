@@ -591,7 +591,8 @@ function calcEstadoFecha(tarea) {
   const proximoVencimiento = addDays(tarea.ultima_ejecucion_fecha, dias);
   const restanteDias = Math.round((new Date(proximoVencimiento) - new Date(today())) / 86400000);
   if (restanteDias < 0) return { estado: "vencida", proximoVencimiento, restanteDias };
-  if (restanteDias <= dias * 0.1) return { estado: "proxima", proximoVencimiento, restanteDias };
+  // "Próxima" = falta 1 mes o menos; en períodos cortos, el último cuarto del período.
+  if (restanteDias <= Math.min(30, dias * 0.25)) return { estado: "proxima", proximoVencimiento, restanteDias };
   return { estado: "ok", proximoVencimiento, restanteDias };
 }
 
@@ -1123,6 +1124,7 @@ function PageDashboard({ buque, notify }) {
   const [loading, setLoading] = useState(true);
   const [modalEj, setModalEj] = useState(null);
   const [filtro, setFiltro] = useState("todos");
+  const [sector, setSector] = useState("");
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -1141,16 +1143,27 @@ function PageDashboard({ buque, notify }) {
 
   useEffect(() => { load(); }, [load]);
 
+  // Tareas por horas (contra las horas del equipo) y por fecha (contra el último cumplimiento).
+  // Las por fecha sin iniciar o sin frecuencia (sin_datos) no se listan.
   const tareasConEstado = tareas
-    .filter(t => t.tipo_frecuencia === "horas" && t.frecuencia_hs)
+    .filter(t => !sector || t.mant_equipos?.sector === sector)
     .map(t => {
-      const hs = horasMap[t.equipo_id] || 0;
-      const estado = calcEstado(t, hs);
-      const prom = promedioMap[t.equipo_id] || null;
-      const forecastFecha = estado.restante > 0 ? calcForecastFecha(estado.restante, prom) : null;
-      const hsVencimiento = (t.ultima_ejecucion_hs || 0) + t.frecuencia_hs;
-      return { ...t, ...estado, horasActuales: hs, promedioHsDiarias: prom, forecastFecha, hsVencimiento };
-    });
+      if (t.tipo_frecuencia === "horas" && t.frecuencia_hs) {
+        const hs = horasMap[t.equipo_id] || 0;
+        const estado = calcEstado(t, hs);
+        const prom = promedioMap[t.equipo_id] || null;
+        const forecastFecha = estado.restante > 0 ? calcForecastFecha(estado.restante, prom) : null;
+        const hsVencimiento = (t.ultima_ejecucion_hs || 0) + t.frecuencia_hs;
+        return { ...t, ...estado, horasActuales: hs, promedioHsDiarias: prom, forecastFecha, hsVencimiento };
+      }
+      if (t.tipo_frecuencia === "horas") return null;
+      const estado = calcEstadoFecha(t);
+      if (estado.estado === "sin_datos") return null;
+      const dias = parseFrecuenciaDias(t.frecuencia_texto);
+      const pct = Math.max(0, Math.min(100, ((dias - estado.restanteDias) / dias) * 100));
+      return { ...t, ...estado, porFecha: true, pct };
+    })
+    .filter(Boolean);
 
   const vencidas = tareasConEstado.filter(t => t.estado === "vencida");
   const proximas = tareasConEstado.filter(t => t.estado === "proxima");
@@ -1162,6 +1175,12 @@ function PageDashboard({ buque, notify }) {
 
   return (
     <div>
+      <div className="filter-row">
+        {[["", "Todos los sectores"], ["CUBIERTA", "Cubierta"], ["MAQUINAS", "Máquinas"]].map(([k, l]) => (
+          <button key={k || "todos"} className={`btn btn-sm ${sector === k ? "btn-primary" : "btn-ghost"}`} onClick={() => setSector(k)}>{l}</button>
+        ))}
+      </div>
+
       <div className="stats">
         <div className="stat"><div className="stat-label">Total tareas</div><div className="stat-value" style={{ color: "var(--blue)" }}>{tareasConEstado.length}</div></div>
         <div className="stat"><div className="stat-label">Vencidas</div><div className="stat-value" style={{ color: "var(--danger)" }}>{vencidas.length}</div></div>
@@ -1177,11 +1196,13 @@ function PageDashboard({ buque, notify }) {
       </div>
 
       {filtradas.length === 0
-        ? <div className="empty-state"><div style={{ fontSize: 28, marginBottom: 8 }}></div>{tareasConEstado.length === 0 ? "Cargá equipos, tareas y horas para ver el estado" : "Sin tareas en esta categoría"}</div>
+        ? <div className="empty-state"><div style={{ fontSize: 28, marginBottom: 8 }}></div>{tareasConEstado.length === 0 ? (sector ? "Este sector no tiene tareas con estado calculable" : "Cargá equipos, tareas y horas para ver el estado") : "Sin tareas en esta categoría"}</div>
         : filtradas.map(t => {
             const pctClass = t.estado === "vencida" ? "danger" : t.estado === "proxima" ? "warn" : "ok";
             const badgeClass = t.estado === "vencida" ? "b-red" : t.estado === "proxima" ? "b-amber" : "b-green";
-            const restLabel = t.restante < 0 ? `Vencida hace ${Math.abs(Math.round(t.restante))} hs` : `Faltan ${Math.round(t.restante)} hs`;
+            const restLabel = t.porFecha
+              ? (t.restanteDias < 0 ? `Vencida hace ${Math.abs(t.restanteDias)} días` : `Faltan ${t.restanteDias} días`)
+              : (t.restante < 0 ? `Vencida hace ${Math.abs(Math.round(t.restante))} hs` : `Faltan ${Math.round(t.restante)} hs`);
             return (
               <div key={t.id} className={`alerta-row ${t.estado}`}>
                 <div className="flex-between mb8">
@@ -1198,9 +1219,11 @@ function PageDashboard({ buque, notify }) {
                 <div className="flex-gap mb8">
                   <span style={{ fontSize: 11, color: "var(--muted)" }}>{t.mant_equipos?.nombre}</span>
                   <span style={{ fontSize: 10, color: "var(--muted2)" }}>·</span>
-                  <span style={{ fontSize: 11, color: "var(--muted)" }}>Frec: {t.frecuencia_hs} hs</span>
+                  <span style={{ fontSize: 11, color: "var(--muted)" }}>Frec: {t.porFecha ? t.frecuencia_texto : `${t.frecuencia_hs} hs`}</span>
                   <span style={{ fontSize: 10, color: "var(--muted2)" }}>·</span>
-                  <span style={{ fontFamily: "var(--mono)", fontSize: 11, color: "var(--blue)" }}>Actual: {t.horasActuales} hs</span>
+                  {t.porFecha
+                    ? <span style={{ fontFamily: "var(--mono)", fontSize: 11, color: "var(--blue)" }}>Último: {fmtDate(t.ultima_ejecucion_fecha)} · Vence: {fmtDate(t.proximoVencimiento)}</span>
+                    : <span style={{ fontFamily: "var(--mono)", fontSize: 11, color: "var(--blue)" }}>Actual: {t.horasActuales} hs</span>}
                   {t.forecastFecha && (
                     <><span style={{ fontSize: 10, color: "var(--muted2)" }}>·</span>
                     <span style={{ fontSize: 11, color: "var(--accent2)" }}>Vence aprox: {fmtDate(t.forecastFecha)}</span>
