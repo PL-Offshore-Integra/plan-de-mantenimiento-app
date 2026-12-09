@@ -1641,6 +1641,13 @@ function contarTareas(nodo) {
   return total;
 }
 
+// Un equipo/sistema es crítico cuando todas sus tareas (incluidas las de sus hijos) lo son.
+function esNodoCritico(nodo) {
+  if (nodo.tareas.some(t => !t.es_critica)) return false;
+  for (const hijo of nodo.children.values()) if (!esNodoCritico(hijo)) return false;
+  return contarTareas(nodo) > 0;
+}
+
 // Recorre el árbol acumulando las tareas efectivamente seleccionadas: si un
 // nodo (equipo/subsistema) está en `seleccionados`, todas sus tareas y las de
 // sus hijos entran aunque no estén individualmente marcadas.
@@ -1707,8 +1714,16 @@ function TablaTareas({ tareas, ESTADO_BADGE, ESTADO_LABEL, notify, reload, esGer
 // Valor del filtro de sector para listar las tareas cuyo equipo no tiene sector (responsable).
 const SIN_RESPONSABLE = "__sin_responsable__";
 
-function NodoArbol({ nodo, depth, estaAbierto, alternar, ESTADO_BADGE, ESTADO_LABEL, notify, reload, esGerente, nombreUsuario, modoSeleccion, seleccionados, onToggleSeleccion, heredado }) {
+// Códigos de los nodos críticos del árbol completo (sin filtros aplicados).
+function recolectarCodigosCriticos(nodo, out) {
+  if (esNodoCritico(nodo)) out.add(nodo.codigo);
+  for (const hijo of nodo.children.values()) recolectarCodigosCriticos(hijo, out);
+  return out;
+}
+
+function NodoArbol({ nodo, depth, estaAbierto, alternar, ESTADO_BADGE, ESTADO_LABEL, notify, reload, esGerente, nombreUsuario, modoSeleccion, seleccionados, onToggleSeleccion, heredado, padreCritico, codigosCriticos }) {
   const abierto = estaAbierto(nodo.codigo);
+  const critico = codigosCriticos.has(nodo.codigo);
   const hijos = [...nodo.children.values()].sort((a, b) => compararCodigos(a.codigo, b.codigo));
   const seleccionado = heredado || seleccionados?.has(nodo.codigo);
   return (
@@ -1722,14 +1737,14 @@ function NodoArbol({ nodo, depth, estaAbierto, alternar, ESTADO_BADGE, ESTADO_LA
         <button className="arbol-fila" style={{ paddingLeft: modoSeleccion ? 8 : 12 + depth * 20, flex: 1 }} onClick={() => alternar(nodo.codigo)}>
           <span className="arbol-caret">{abierto ? "▾" : "▸"}</span>
           <span className="arbol-codigo">{nodo.codigo}</span>
-          <span className="arbol-label">{nodo.label}</span>
+          <span className="arbol-label">{nodo.label}{critico && !padreCritico && <span style={{ marginLeft: 8, color: "var(--danger)", fontSize: 11, fontWeight: 600 }}>(eq. crítico)</span>}</span>
           <span className="arbol-count">{contarTareas(nodo)}</span>
         </button>
       </div>
       {abierto && (
         <div>
           {hijos.map(hijo => (
-            <NodoArbol key={hijo.codigo} nodo={hijo} depth={depth + 1} estaAbierto={estaAbierto} alternar={alternar} ESTADO_BADGE={ESTADO_BADGE} ESTADO_LABEL={ESTADO_LABEL} notify={notify} reload={reload} esGerente={esGerente} nombreUsuario={nombreUsuario} modoSeleccion={modoSeleccion} seleccionados={seleccionados} onToggleSeleccion={onToggleSeleccion} heredado={!!seleccionado} />
+            <NodoArbol key={hijo.codigo} nodo={hijo} depth={depth + 1} estaAbierto={estaAbierto} alternar={alternar} ESTADO_BADGE={ESTADO_BADGE} ESTADO_LABEL={ESTADO_LABEL} notify={notify} reload={reload} esGerente={esGerente} nombreUsuario={nombreUsuario} modoSeleccion={modoSeleccion} seleccionados={seleccionados} onToggleSeleccion={onToggleSeleccion} heredado={!!seleccionado} padreCritico={critico} codigosCriticos={codigosCriticos} />
           ))}
           {nodo.tareas.length > 0 && (
             <div style={{ paddingLeft: 12 + (depth + 1) * 20 }}>
@@ -2034,6 +2049,7 @@ function PagePlan({ buque, notify, esGerente, nombreUsuario }) {
   const [modalTarea, setModalTarea] = useState(false);
   const [modalEquipo, setModalEquipo] = useState(false);
   const [filtroSector, setFiltroSector] = useState("");
+  const [filtroCrit, setFiltroCrit] = useState("");
   const [busqueda, setBusqueda] = useState("");
   const [expandido, setExpandido] = useState(() => new Set());
   const [cerrados, setCerrados] = useState(() => new Set());
@@ -2066,20 +2082,29 @@ function PagePlan({ buque, notify, esGerente, nombreUsuario }) {
   const sectores = [...new Set(equipos.map(e => e.sector).filter(Boolean))].sort();
   const filtradas = tareasConEstado.filter(t => {
     if (filtroSector === SIN_RESPONSABLE ? t.mant_equipos?.sector : (filtroSector && t.mant_equipos?.sector !== filtroSector)) return false;
+    if (filtroCrit === "critico" && !t.es_critica) return false;
+    if (filtroCrit === "no_critico" && t.es_critica) return false;
     if (busqueda && !t.descripcion?.toLowerCase().includes(busqueda.toLowerCase()) && !t.codigo?.toLowerCase().includes(busqueda.toLowerCase())) return false;
     return true;
   });
 
   const { raiz, otras } = useMemo(() => construirArbolTareas(filtradas), [filtradas]);
   const gruposRaiz = [...raiz.values()].sort((a, b) => compararCodigos(a.codigo, b.codigo));
+  // La criticidad de un equipo se calcula sobre el árbol completo, no sobre el filtrado.
+  const codigosCriticos = useMemo(() => {
+    const { raiz: raizCompleta } = construirArbolTareas(tareasConEstado);
+    const out = new Set();
+    for (const nodo of raizCompleta.values()) recolectarCodigosCriticos(nodo, out);
+    return out;
+  }, [tareas]);
   const gruposOtras = [...otras.entries()];
   // Con búsqueda o filtro de sector activos, las ramas arrancan todas abiertas para no obligar
   // a desplegar a mano hasta encontrar el resultado, pero cada una se puede cerrar y volver a
   // abrir: en ese modo `cerrados` guarda las que el usuario cerró; sin filtro, `expandido`
   // guarda las que abrió.
-  const hayFiltro = Boolean(busqueda || filtroSector);
+  const hayFiltro = Boolean(busqueda || filtroSector || filtroCrit);
   const estaAbierto = (codigo) => hayFiltro ? !cerrados.has(codigo) : expandido.has(codigo);
-  useEffect(() => { setCerrados(new Set()); }, [busqueda, filtroSector]);
+  useEffect(() => { setCerrados(new Set()); }, [busqueda, filtroSector, filtroCrit]);
 
   const alternar = (codigo) => (hayFiltro ? setCerrados : setExpandido)(prev => {
     const next = new Set(prev);
@@ -2122,7 +2147,12 @@ function PagePlan({ buque, notify, esGerente, nombreUsuario }) {
           {sectores.map(s => <option key={s}>{s}</option>)}
           <option value={SIN_RESPONSABLE}>Sin responsable</option>
         </select>
-        {(busqueda || filtroSector) && <button className="btn btn-ghost btn-sm" onClick={() => { setBusqueda(""); setFiltroSector(""); }}>✕ Limpiar</button>}
+        <select className="filter-select" value={filtroCrit} onChange={e => setFiltroCrit(e.target.value)}>
+          <option value="">Todos</option>
+          <option value="critico">Eq. Crítico</option>
+          <option value="no_critico">Eq. estándar</option>
+        </select>
+        {(busqueda || filtroSector || filtroCrit) && <button className="btn btn-ghost btn-sm" onClick={() => { setBusqueda(""); setFiltroSector(""); setFiltroCrit(""); }}>✕ Limpiar</button>}
         <span style={{ marginLeft: "auto", fontFamily: "var(--mono)", fontSize: 11, color: "var(--muted)" }}>{filtradas.length} tareas</span>
         {esGerente && <button className="btn btn-primary btn-sm" onClick={() => setModalEquipo(true)}>+ Equipo</button>}
         {esGerente && <button className="btn btn-primary btn-sm" onClick={() => setModalTarea(true)}>+ Tarea</button>}
@@ -2131,7 +2161,7 @@ function PagePlan({ buque, notify, esGerente, nombreUsuario }) {
         filtradas.length === 0 ? <div className="empty-state"><div style={{ fontSize: 28, marginBottom: 8 }}></div>Sin tareas</div> :
         <div className="card arbol" style={{ padding: 0 }}>
           {gruposRaiz.map(nodo => (
-            <NodoArbol key={nodo.codigo} nodo={nodo} depth={0} estaAbierto={estaAbierto} alternar={alternar} ESTADO_BADGE={ESTADO_BADGE} ESTADO_LABEL={ESTADO_LABEL} notify={notify} reload={load} esGerente={esGerente} nombreUsuario={nombreUsuario} modoSeleccion={modoSeleccion} seleccionados={seleccionados} onToggleSeleccion={onToggleSeleccion} heredado={false} />
+            <NodoArbol key={nodo.codigo} nodo={nodo} depth={0} estaAbierto={estaAbierto} alternar={alternar} ESTADO_BADGE={ESTADO_BADGE} ESTADO_LABEL={ESTADO_LABEL} notify={notify} reload={load} esGerente={esGerente} nombreUsuario={nombreUsuario} modoSeleccion={modoSeleccion} seleccionados={seleccionados} onToggleSeleccion={onToggleSeleccion} heredado={false} codigosCriticos={codigosCriticos} />
           ))}
           {gruposOtras.map(([nombreEq, ts]) => {
             const codigoOtras = `otras:${nombreEq}`;
